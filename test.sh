@@ -33,6 +33,10 @@ scripts=(
   "$FIXTURES/mock-sudo.sh"
   "$FIXTURES/mock-osascript.sh"
   "$FIXTURES/mock-app.sh"
+  "$FIXTURES/mock-defaults.sh"
+  "$FIXTURES/mock-sysadminctl.sh"
+  "$FIXTURES/mock-pgrep.sh"
+  "$FIXTURES/mock-notifyutil.sh"
 )
 
 for script in "${scripts[@]}"; do
@@ -42,6 +46,16 @@ done
 "$SHELLCHECK_BIN" "${scripts[@]}"
 "$SHFMT_BIN" -d -i 2 -ci "${scripts[@]}"
 /usr/bin/swiftc -typecheck -module-cache-path "$temp_dir/module-cache" -framework AppKit -framework Carbon -framework IOKit "${SOURCE_FILES[@]}"
+/usr/bin/swiftc \
+  -module-cache-path "$temp_dir/module-cache" \
+  -framework AppKit \
+  -framework IOKit \
+  -o "$temp_dir/display-keep-test" \
+  "$ROOT/Sources/DisplayKeeper.swift" \
+  "$ROOT/Sources/PowerController.swift" \
+  "$ROOT/Sources/PrivilegedToggleManager.swift" \
+  "$ROOT/tests/display-keep/main.swift"
+"$temp_dir/display-keep-test" >/dev/null
 /usr/bin/plutil -lint "$ROOT/Info.plist" >/dev/null
 "$JQ_BIN" -e . "$ROOT/done-criteria.json" >/dev/null
 "$JQ_BIN" -e . "$ROOT/trust/tech-decision.json" "$ROOT/trust/roadmap.json" >/dev/null
@@ -77,6 +91,12 @@ export AI_SHELL_SWITCH_OSASCRIPT="$FIXTURES/mock-osascript.sh"
 export AI_SHELL_SWITCH_APP_EXECUTABLE="$FIXTURES/mock-app.sh"
 export AI_SHELL_SWITCH_INSTALLED_APP="$temp_dir/AI Shell Switch.app"
 export AI_SHELL_SWITCH_NOTIFICATIONS=0
+export AI_SHELL_SWITCH_NOTIFYUTIL="$FIXTURES/mock-notifyutil.sh"
+export AI_SHELL_SWITCH_DEFAULTS="$FIXTURES/mock-defaults.sh"
+export AI_SHELL_SWITCH_SYSADMINCTL="$FIXTURES/mock-sysadminctl.sh"
+export AI_SHELL_SWITCH_PGREP="$FIXTURES/mock-pgrep.sh"
+export AI_SHELL_SWITCH_TEST_NOTIFY_LOG="$temp_dir/notify.log"
+: >"$AI_SHELL_SWITCH_TEST_NOTIFY_LOG"
 export AI_SHELL_SWITCH_TEST_PASSWORDLESS=1
 export AI_SHELL_SWITCH_TEST_POWER="AC Power"
 export AI_SHELL_SWITCH_TEST_RULE_STATE="$rule_file"
@@ -102,10 +122,26 @@ case "$status_output" in
     ;;
 esac
 
+assert_notify_count() {
+  local expected=$1
+  local actual
+  actual=$(/usr/bin/grep -c '^dev.arisa.ai-shell-switch.state-changed$' "$AI_SHELL_SWITCH_TEST_NOTIFY_LOG" || true)
+  if [ "$actual" != "$expected" ]; then
+    printf 'expected %s state-changed notifications, got %s\n' "$expected" "$actual" >&2
+    exit 1
+  fi
+}
+
 "$SWITCH" on >/dev/null
 assert_state 1
+assert_notify_count 1
+"$SWITCH" on >/dev/null
+assert_notify_count 1
 "$SWITCH" toggle >/dev/null
 assert_state 0
+assert_notify_count 2
+"$SWITCH" off >/dev/null
+assert_notify_count 2
 "$bin_dir/ai-on" >/dev/null
 assert_state 1
 "$bin_dir/ai-off" >/dev/null
@@ -164,9 +200,66 @@ case "$doctor_output" in
     ;;
 esac
 
+assert_doctor() {
+  local label=$1
+  local expectation=$2
+  local text=$3
+  local output
+  output=$("$bin_dir/ai-doctor")
+  case "$output" in
+    *"診断結果: OK"*) ;;
+    *)
+      printf 'doctor must stay OK (%s)\n' "$label" >&2
+      exit 1
+      ;;
+  esac
+  if printf '%s\n' "$output" | /usr/bin/grep -qF -- "$text"; then
+    [ "$expectation" = "has" ] && return 0
+  else
+    [ "$expectation" = "lacks" ] && return 0
+  fi
+  printf 'doctor display-keep contract failed (%s): %s "%s"\n' "$label" "$expectation" "$text" >&2
+  exit 1
+}
+
+# 連動がオフの利用者には、画面ロックの指摘を出さない。
+assert_doctor "default" has "ONの間は画面を消さない: オフ"
+assert_doctor "default" has "消えない設定"
+assert_doctor "default" has "画面ロック: オフ"
+assert_doctor "default" lacks "[WARN] OFFにしても画面がロックされません"
+export AI_SHELL_SWITCH_TEST_DISPLAY_KEEP=1
+assert_doctor "keep on, lock off" has "ONの間は画面を消さない: オン"
+assert_doctor "keep on, lock off" has "[WARN] OFFにしても画面がロックされません"
+export AI_SHELL_SWITCH_TEST_SCREENLOCK=on
+assert_doctor "keep on, display never sleeps" has "[WARN] OFFにしても画面がロックされません"
+export AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_AC=10
+export AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_BATTERY=2
+assert_doctor "ready" has "画面を消すまでの時間（AC Power）: 10分"
+assert_doctor "ready" has "画面ロック: オン"
+assert_doctor "ready" lacks "[WARN] OFFにしても画面がロックされません"
+assert_doctor "ready" lacks "常駐アプリが動いていません"
+export AI_SHELL_SWITCH_TEST_APP_RUNNING=0
+assert_doctor "app stopped" has "[WARN] 常駐アプリが動いていません"
+on_output=$("$SWITCH" on)
+case "$on_output" in
+  *"常駐アプリが動いていないため、画面は保たれません"*) ;;
+  *)
+    printf 'ON without the resident app must say the display is not kept\n' >&2
+    exit 1
+    ;;
+esac
+"$SWITCH" off >/dev/null
+assert_state 0
+export AI_SHELL_SWITCH_TEST_APP_RUNNING=1
+export AI_SHELL_SWITCH_TEST_SCREENLOCK=garbage
+assert_doctor "unreadable lock state" has "画面ロック: 確認できません"
+assert_doctor "unreadable lock state" lacks "[WARN] OFFにしても画面がロックされません"
+unset AI_SHELL_SWITCH_TEST_DISPLAY_KEEP AI_SHELL_SWITCH_TEST_SCREENLOCK
+unset AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_AC AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_BATTERY
+
 version_output=$("$SWITCH" version)
 case "$version_output" in
-  *"1.7.0"*) ;;
+  *"1.8.0"*) ;;
   *)
     printf 'version output contract failed\n' >&2
     exit 1
@@ -293,6 +386,32 @@ fi
 
 if /usr/bin/grep -Eq 'NOPASSWD:[[:space:]]*(ALL|/bin/|/usr/bin/[^p])' "${SOURCE_FILES[@]}"; then
   printf 'sudoers contract is broader than the two pmset commands\n' >&2
+  exit 1
+fi
+
+# 画面の連動は、このプロセスの電源アサーションだけで行う。pmsetの値・
+# sudoersの許可・定期確認・子プロセスを増やしていないことを確かめる。
+for display_keep_contract in \
+  "kIOPMAssertionTypePreventUserIdleDisplaySleep" \
+  "IOPMAssertionRelease" \
+  "UserDefaults.standard.bool(forKey: defaultsKey)" \
+  "notify_register_dispatch" \
+  "displayKeeper.releaseIfHolding()" \
+  "ONの間は画面を消さない"; do
+  if ! /usr/bin/grep -q "$display_keep_contract" "${SOURCE_FILES[@]}"; then
+    printf 'display keep contract missing: %s\n' "$display_keep_contract" >&2
+    exit 1
+  fi
+done
+
+if /usr/bin/grep -Eq 'displaysleep[" ,]+[0-9]|"-[abc]", *"displaysleep"|caffeinate' "${SOURCE_FILES[@]}" "$SWITCH"; then
+  printf 'display keep must not write pmset displaysleep or spawn caffeinate\n' >&2
+  exit 1
+fi
+
+timer_count=$(/usr/bin/grep -Eho 'repeats: true|DispatchSource\.makeTimerSource' "${SOURCE_FILES[@]}" | /usr/bin/wc -l | /usr/bin/tr -d ' ')
+if [ "$timer_count" -ne 1 ]; then
+  printf 'the resident app must keep exactly one repeating safety-net timer, found %s\n' "$timer_count" >&2
   exit 1
 fi
 
