@@ -1,6 +1,11 @@
 import AppKit
 import Carbon.HIToolbox
 import IOKit.ps
+import notify
+
+// CLIがON/OFFを切り替えた直後に1回だけ送る知らせ。中身は持たせず、
+// 受けた側は今までどおり実際のSleepDisabledを読み直す。
+let externalToggleNotificationName = "dev.arisa.ai-shell-switch.state-changed"
 
 private enum ShortcutDefaultsKey {
     static let keyCode = "GlobalShortcutKeyCode"
@@ -29,7 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isLoginItemEnabled: { LaunchAgentManager.isEnabled },
         toggleLoginItemAction: { [weak self] in self?.toggleLoginItem() },
         isPrivilegeInstalled: { PrivilegedToggleManager.isInstalled },
-        togglePrivilegeAction: { [weak self] in self?.togglePrivilegeMode() }
+        togglePrivilegeAction: { [weak self] in self?.togglePrivilegeMode() },
+        isDisplayKeepEnabled: { DisplayKeepSetting.isEnabled },
+        toggleDisplayKeepAction: { [weak self] in self?.toggleDisplayKeep() },
+        displayKeepNotice: { [weak self] in self?.displayKeepNotice() }
     )
     private var timer: Timer?
     private var globalHotKey: GlobalHotKey?
@@ -40,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var dockFallbackActive = false
     private var statusItemVisibilityWorkItem: DispatchWorkItem?
     private var currentState = PowerState(mode: .off, onACPower: false)
+    private let displayKeeper = DisplayKeeper()
+    private var externalToggleToken: Int32 = NOTIFY_TOKEN_INVALID
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -54,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         observePowerSourceChanges()
         observeSystemWake()
+        observeExternalToggle()
 
         // 常駐の負荷を抑えるため、定期確認は60秒の安全網だけにする。
         // 電源の変化はIOKit通知、スリープ設定の変化は操作時・メニューを
@@ -94,6 +105,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshState()
     }
 
+    // CLIでの切り替えは、定期確認を増やさずDarwin通知で受け取る。
+    private func observeExternalToggle() {
+        notify_register_dispatch(
+            externalToggleNotificationName,
+            &externalToggleToken,
+            DispatchQueue.main
+        ) { [weak self] _ in
+            self?.refreshState()
+        }
+    }
+
     // メニューを開いた瞬間に最新化する(定期ポーリングを減らした分の補い)。
     func menuWillOpen(_ menu: NSMenu) {
         refreshState()
@@ -115,6 +137,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
+        if externalToggleToken != NOTIFY_TOKEN_INVALID {
+            notify_cancel(externalToggleToken)
+            externalToggleToken = NOTIFY_TOKEN_INVALID
+        }
+        displayKeeper.releaseIfHolding()
         globalHotKey = nil
     }
 
@@ -508,6 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshState() {
         restoreStatusItemVisibility()
         currentState = PowerController.read()
+        displayKeeper.apply(enabled: DisplayKeepSetting.isEnabled, mode: currentState.mode)
 
         switch currentState.mode {
         case .on:
@@ -523,7 +551,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatusIcon()
         refreshLoginItem()
         refreshPrivilegeItem()
-        controlWindowController.update(currentState)
+        controlWindowController.update(currentState, keepingDisplay: displayKeeper.isHolding)
+    }
+
+    private func toggleDisplayKeep() {
+        DisplayKeepSetting.isEnabled.toggle()
+        refreshState()
+    }
+
+    // 設定画面の切り替えの下に出す注意。連動がオフの利用者には何も出さない。
+    private func displayKeepNotice() -> String? {
+        guard DisplayKeepSetting.isEnabled else { return nil }
+        if displayKeeper.lastAcquireFailed {
+            return "画面を保つ設定を有効にできませんでした。アプリを開き直してください。"
+        }
+        return ScreenLockReadiness.warning()
     }
 
     private func refreshStatusIcon() {

@@ -1,7 +1,7 @@
 import AppKit
 
 // 設定ウィンドウは実際のロジックを持たない。ショートカット変更・
-// ログイン時起動・パスワード省略の各操作はすべてAppDelegateが所有し、
+// ログイン時起動・パスワード省略・画面の連動の各操作はすべてAppDelegateが所有し、
 // このコントローラはクロージャ経由でそれらを呼び出すだけの薄い表示層。
 final class SettingsWindowController: NSObject {
     private let currentShortcutLabel: () -> String
@@ -11,6 +11,9 @@ final class SettingsWindowController: NSObject {
     private let toggleLoginItemAction: () -> Void
     private let isPrivilegeInstalled: () -> Bool
     private let togglePrivilegeAction: () -> Void
+    private let isDisplayKeepEnabled: () -> Bool
+    private let toggleDisplayKeepAction: () -> Void
+    private let displayKeepNotice: () -> String?
 
     private let shortcutValueLabel = NSTextField(labelWithString: "")
     private let changeShortcutButton = NSButton(
@@ -33,6 +36,12 @@ final class SettingsWindowController: NSObject {
         target: nil,
         action: #selector(privilegePressed)
     )
+    private let displayKeepCheckbox = NSButton(
+        checkboxWithTitle: "ONの間は画面を消さない",
+        target: nil,
+        action: #selector(displayKeepPressed)
+    )
+    private let displayKeepNoticeLabel = NSTextField(wrappingLabelWithString: "")
     private lazy var window = makeWindow()
 
     init(
@@ -42,7 +51,10 @@ final class SettingsWindowController: NSObject {
         isLoginItemEnabled: @escaping () -> Bool,
         toggleLoginItemAction: @escaping () -> Void,
         isPrivilegeInstalled: @escaping () -> Bool,
-        togglePrivilegeAction: @escaping () -> Void
+        togglePrivilegeAction: @escaping () -> Void,
+        isDisplayKeepEnabled: @escaping () -> Bool,
+        toggleDisplayKeepAction: @escaping () -> Void,
+        displayKeepNotice: @escaping () -> String?
     ) {
         self.currentShortcutLabel = currentShortcutLabel
         self.changeShortcutAction = changeShortcutAction
@@ -51,7 +63,14 @@ final class SettingsWindowController: NSObject {
         self.toggleLoginItemAction = toggleLoginItemAction
         self.isPrivilegeInstalled = isPrivilegeInstalled
         self.togglePrivilegeAction = togglePrivilegeAction
+        self.isDisplayKeepEnabled = isDisplayKeepEnabled
+        self.toggleDisplayKeepAction = toggleDisplayKeepAction
+        self.displayKeepNotice = displayKeepNotice
         super.init()
+        displayKeepCheckbox.target = self
+        // 表示/非表示はrefreshDisplayKeepState()だけが決める(ウィンドウの
+        // 組み立てより先に呼ばれるため、組み立て側では触らない)。
+        displayKeepNoticeLabel.isHidden = true
         changeShortcutButton.target = self
         resetShortcutButton.target = self
         loginItemCheckbox.target = self
@@ -83,6 +102,21 @@ final class SettingsWindowController: NSObject {
         updateShortcutLabel(currentShortcutLabel())
         refreshLoginItemState()
         refreshPrivilegeState()
+        refreshDisplayKeepState()
+    }
+
+    // 注意の判定はmacOSの設定を読みに行くため、設定画面を開いた時と
+    // 切り替えを押した時だけ行う(常駐中の定期確認には載せない)。
+    private func refreshDisplayKeepState() {
+        displayKeepCheckbox.state = isDisplayKeepEnabled() ? .on : .off
+        let notice = displayKeepNotice()
+        displayKeepNoticeLabel.stringValue = notice ?? ""
+        displayKeepNoticeLabel.isHidden = notice == nil
+    }
+
+    @objc private func displayKeepPressed() {
+        toggleDisplayKeepAction()
+        refreshDisplayKeepState()
     }
 
     @objc private func changeShortcutPressed() {
@@ -109,7 +143,7 @@ final class SettingsWindowController: NSObject {
 
     private func makeWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 300),
+            contentRect: NSRect(x: 0, y: 0, width: 420, height: 410),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -154,6 +188,14 @@ final class SettingsWindowController: NSObject {
         privilegeStack.alignment = .leading
         privilegeStack.spacing = 8
 
+        displayKeepNoticeLabel.font = .systemFont(ofSize: 11)
+        displayKeepNoticeLabel.textColor = .systemOrange
+        displayKeepNoticeLabel.maximumNumberOfLines = 3
+        let displayStack = NSStackView(views: [sectionLabel("画面"), displayKeepCheckbox, displayKeepNoticeLabel])
+        displayStack.orientation = .vertical
+        displayStack.alignment = .leading
+        displayStack.spacing = 8
+
         let version = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? ""
         let footerLabel = NSTextField(labelWithString: "AI Shell Switch v\(version)")
         footerLabel.font = .systemFont(ofSize: 11)
@@ -162,6 +204,7 @@ final class SettingsWindowController: NSObject {
         let firstSeparator = separator()
         let secondSeparator = separator()
         let thirdSeparator = separator()
+        let fourthSeparator = separator()
 
         let contentStack = NSStackView(views: [
             shortcutStack,
@@ -170,6 +213,8 @@ final class SettingsWindowController: NSObject {
             secondSeparator,
             privilegeStack,
             thirdSeparator,
+            displayStack,
+            fourthSeparator,
             footerLabel
         ])
         contentStack.orientation = .vertical
@@ -189,6 +234,9 @@ final class SettingsWindowController: NSObject {
             shortcutStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             launchStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             privilegeStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            displayStack.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            displayKeepNoticeLabel.widthAnchor.constraint(equalTo: displayStack.widthAnchor),
+            fourthSeparator.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             footerLabel.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             firstSeparator.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             secondSeparator.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
