@@ -504,11 +504,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ショートカットは押すたびに即切り替える。確認ダイアログは使わず、
     // 結果は毎回、埋もれないHUDパネルで知らせる(ON/OFFどちらも)。
     private func handleGlobalHotKey() {
+        // 切り替えの向きと結果は、その場で読み直した実際の状態で決める。
+        // 進行中の更新に重なった時、refreshState()は後回しになるため。
         refreshState()
-        let enabling = currentState.mode == .off
+        let enabling = PowerController.read().mode == .off
         performToggle(enabling: enabling, viaHotKey: true)
 
-        guard currentState.mode == (enabling ? ShellMode.on : ShellMode.off) else { return }
+        guard PowerController.read().mode == (enabling ? ShellMode.on : ShellMode.off) else { return }
         if enabling {
             hud.show(
                 currentState.onACPower
@@ -628,8 +630,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleMode() {
-        let enabling = currentState.mode == .off
-        if enabling && !currentState.onACPower {
+        let observed = PowerController.read()
+        let enabling = observed.mode == .off
+        if enabling && !observed.onACPower {
             guard confirm(
                 title: "バッテリー駆動中にONにしますか？",
                 message: "スリープを止めたまま忘れると、電池の消耗と発熱が進みます。できれば電源アダプタの接続をおすすめします。",
@@ -646,7 +649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             refreshState()
 
             let expectedMode: ShellMode = enabling ? .on : .off
-            guard currentState.mode == expectedMode else {
+            guard PowerController.read().mode == expectedMode else {
                 if viaHotKey {
                     hud.show("切り替えを確認できませんでした。メニューバーから状態を確認してください", for: 4)
                 } else {
