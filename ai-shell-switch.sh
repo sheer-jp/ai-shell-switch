@@ -159,6 +159,7 @@ turn_on() {
   }
   if [ "$value" = "1" ]; then
     printf 'すでにONです。\n'
+    warn_display_not_kept
     status
     return 0
   fi
@@ -178,9 +179,7 @@ turn_on() {
 
   notify "ON：蓋を閉じてもAI処理を継続します"
   printf 'ONにしました。作業後は ai-off で必ず解除してください。\n'
-  if display_keep_enabled && ! app_is_running; then
-    printf '注意: 常駐アプリが動いていないため、画面は保たれません。\n'
-  fi
+  warn_display_not_kept
   status
 }
 
@@ -296,6 +295,12 @@ app_is_running() {
   "$PGREP" -x "$APP_NAME" >/dev/null 2>&1
 }
 
+warn_display_not_kept() {
+  if display_keep_enabled && ! app_is_running; then
+    printf '注意: 常駐アプリが動いていないため、画面は保たれません。\n'
+  fi
+}
+
 # 切り替えの直後に、常駐アプリへ1回だけ知らせる。中身は持たせず、
 # アプリ側は実際のSleepDisabledを読み直す。届かなくても切り替え自体は成立する。
 notify_app() {
@@ -318,7 +323,7 @@ screen_lock_state() {
   output=$("$SYSADMINCTL" -screenLock status 2>&1 >/dev/null) || true
   case "$output" in
     *"screenLock is off"*) printf 'off\n' ;;
-    *screenLock*) printf 'on\n' ;;
+    *"screenLock delay is"*) printf 'on\n' ;;
     *) printf 'unknown\n' ;;
   esac
 }
@@ -362,8 +367,10 @@ EOF_VALUES
 
   [ "$keep_enabled" -eq 1 ] || return 0
 
-  if [ "$never_sleeps" -eq 1 ] || [ "$lock_state" = "off" ]; then
-    printf '[WARN] OFFにしても画面がロックされません。システム設定の「ロック画面」で、画面を消すまでの時間とパスワード要求を設定してください。\n'
+  if [ "$lock_state" = "off" ]; then
+    printf '[WARN] 画面ロックがオフのため、OFFにしても画面はロックされません。システム設定の「ロック画面」でパスワード要求を設定してください。\n'
+  elif [ "$never_sleeps" -eq 1 ]; then
+    printf '[WARN] 画面が消えない設定です。OFFにしても自動ではロックされない場合があります。システム設定の「ロック画面」で、画面を消すまでの時間を設定してください。\n'
   fi
   if ! app_is_running; then
     printf '[WARN] 常駐アプリが動いていません。ONの間に画面を保つのは、アプリが動いている時だけです。\n'

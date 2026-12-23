@@ -2,7 +2,8 @@
 
 set -euo pipefail
 
-if [ "${1:-}" = "read" ] && [ "$#" -eq 3 ]; then
+if [ "${1:-}" = "read" ] && [ "$#" -eq 3 ] &&
+  [ "$2" = "dev.arisa.ai-shell-switch" ] && [ "$3" = "KeepDisplayAwakeWhileOn" ]; then
   case "${AI_SHELL_SWITCH_TEST_DISPLAY_KEEP:-unset}" in
     0 | 1)
       printf '%s\n' "$AI_SHELL_SWITCH_TEST_DISPLAY_KEEP"
@@ -13,5 +14,5 @@ if [ "${1:-}" = "read" ] && [ "$#" -eq 3 ]; then
   exit 1
 fi
 
-printf 'unsupported mock defaults invocation\n' >&2
+printf 'unsupported mock defaults invocation: %s\n' "$*" >&2
 exit 64

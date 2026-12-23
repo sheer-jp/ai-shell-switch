@@ -59,5 +59,6 @@ expect(ScreenLockReadiness.displaySleepMinutes(from: "Battery Power:\n displaysl
 expect(ScreenLockReadiness.screenLockIsOff(from: "2026-01-01 00:00:00.000 sysadminctl[1:1] screenLock is off\n") == true, "lock off parse")
 expect(ScreenLockReadiness.screenLockIsOff(from: "sysadminctl[1:1] screenLock delay is immediate\n") == false, "lock on parse")
 expect(ScreenLockReadiness.screenLockIsOff(from: "something else") == nil, "unknown lock output must not be a verdict")
+expect(ScreenLockReadiness.screenLockIsOff(from: "sysadminctl: -screenLock failed") == nil, "an error that mentions screenLock must not read as on")
 
 print("display-keep: ok")

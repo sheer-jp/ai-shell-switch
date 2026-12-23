@@ -77,13 +77,16 @@ final class DisplayKeeper {
 // 連動が意味を持つのは、macOS側で「画面を消すまでの時間」と「パスワード要求」が
 // 設定されている時だけ。ここでは読むだけで、どちらの設定も変えない。
 enum ScreenLockReadiness {
-    static let advice = "OFFにしても画面がロックされません。システム設定の「ロック画面」で、画面を消すまでの時間とパスワード要求を設定してください。"
+    static let acquireFailedNotice = "画面を保つ設定を有効にできませんでした。アプリを開き直してください。"
+    static let lockOffNotice = "画面ロックがオフのため、OFFにしても画面はロックされません。システム設定の「ロック画面」でパスワード要求を設定してください。"
+    static let neverSleepsNotice = "画面が消えない設定です。OFFにしても自動ではロックされない場合があります。システム設定の「ロック画面」で、画面を消すまでの時間を設定してください。"
 
     static func warning() -> String? {
+        let lockIsOff = screenLockIsOff(from: run("/usr/sbin/sysadminctl", arguments: ["-screenLock", "status"]).error)
+        if lockIsOff == true { return lockOffNotice }
         let displayNeverSleeps = displaySleepMinutes(from: run("/usr/bin/pmset", arguments: ["-g", "custom"]).output)
             .contains(0)
-        let lockIsOff = screenLockIsOff(from: run("/usr/sbin/sysadminctl", arguments: ["-screenLock", "status"]).error)
-        return (displayNeverSleeps || lockIsOff == true) ? advice : nil
+        return displayNeverSleeps ? neverSleepsNotice : nil
     }
 
     // `pmset -g custom` の全電源ぶんの displaysleep を返す。
@@ -97,8 +100,9 @@ enum ScreenLockReadiness {
 
     // sysadminctlは結果を標準エラーへ出す。形が読めない時はnil(分からない)。
     static func screenLockIsOff(from text: String) -> Bool? {
-        guard text.contains("screenLock") else { return nil }
-        return text.contains("screenLock is off")
+        if text.contains("screenLock is off") { return true }
+        if text.contains("screenLock delay is") { return false }
+        return nil
     }
 
     private static func run(_ executable: String, arguments: [String]) -> (output: String, error: String) {

@@ -114,6 +114,19 @@ final class SettingsWindowController: NSObject {
         displayKeepNoticeLabel.isHidden = notice == nil
     }
 
+    // AppDelegateの状態更新のたびに呼ばれる。取得の失敗だけを反映し、
+    // macOSの設定の読み取り(子プロセス)はここでは行わない。
+    func updateDisplayKeepFailure(_ failed: Bool) {
+        let showingFailure = displayKeepNoticeLabel.stringValue == ScreenLockReadiness.acquireFailedNotice
+        if failed {
+            displayKeepNoticeLabel.stringValue = ScreenLockReadiness.acquireFailedNotice
+            displayKeepNoticeLabel.isHidden = false
+        } else if showingFailure {
+            displayKeepNoticeLabel.stringValue = ""
+            displayKeepNoticeLabel.isHidden = true
+        }
+    }
+
     @objc private func displayKeepPressed() {
         toggleDisplayKeepAction()
         refreshDisplayKeepState()

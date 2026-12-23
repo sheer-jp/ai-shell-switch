@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var currentState = PowerState(mode: .off, onACPower: false)
     private let displayKeeper = DisplayKeeper()
     private var externalToggleToken: Int32 = NOTIFY_TOKEN_INVALID
+    private var isRefreshingState = false
+    private var refreshRequestedWhileRefreshing = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -532,7 +534,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshState()
     }
 
+    // pmsetの読み取りは終了待ちの間にメインのrun loopを回すため、タイマーや
+    // CLIからの知らせが割り込める。入れ子で走らせると、外側が古い状態で
+    // 上書きしてしまう。割り込みは「終わったらもう1回」に回す。
     private func refreshState() {
+        if isRefreshingState {
+            refreshRequestedWhileRefreshing = true
+            return
+        }
+        isRefreshingState = true
+        defer { isRefreshingState = false }
+        repeat {
+            refreshRequestedWhileRefreshing = false
+            readAndApplyState()
+        } while refreshRequestedWhileRefreshing
+    }
+
+    private func readAndApplyState() {
         restoreStatusItemVisibility()
         currentState = PowerController.read()
         displayKeeper.apply(enabled: DisplayKeepSetting.isEnabled, mode: currentState.mode)
@@ -552,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshLoginItem()
         refreshPrivilegeItem()
         controlWindowController.update(currentState, keepingDisplay: displayKeeper.isHolding)
+        settingsWindowController.updateDisplayKeepFailure(displayKeeper.lastAcquireFailed)
     }
 
     private func toggleDisplayKeep() {
@@ -563,7 +582,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func displayKeepNotice() -> String? {
         guard DisplayKeepSetting.isEnabled else { return nil }
         if displayKeeper.lastAcquireFailed {
-            return "画面を保つ設定を有効にできませんでした。アプリを開き直してください。"
+            return ScreenLockReadiness.acquireFailedNotice
         }
         return ScreenLockReadiness.warning()
     }

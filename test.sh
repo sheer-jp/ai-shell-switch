@@ -124,22 +124,32 @@ esac
 
 assert_notify_count() {
   local expected=$1
+  local expected_state=${2:-}
   local actual
-  actual=$(/usr/bin/grep -c '^dev.arisa.ai-shell-switch.state-changed$' "$AI_SHELL_SWITCH_TEST_NOTIFY_LOG" || true)
+  local last_state
+  actual=$(/usr/bin/grep -c '^dev.arisa.ai-shell-switch.state-changed [01]$' "$AI_SHELL_SWITCH_TEST_NOTIFY_LOG" || true)
   if [ "$actual" != "$expected" ]; then
     printf 'expected %s state-changed notifications, got %s\n' "$expected" "$actual" >&2
     exit 1
+  fi
+  # 知らせは切り替えの後に送る。送った時点で、新しい状態になっていること。
+  if [ -n "$expected_state" ]; then
+    last_state=$(/usr/bin/tail -n 1 "$AI_SHELL_SWITCH_TEST_NOTIFY_LOG" | /usr/bin/awk '{ print $2 }')
+    if [ "$last_state" != "$expected_state" ]; then
+      printf 'notification must follow the change: expected state %s, saw %s\n' "$expected_state" "$last_state" >&2
+      exit 1
+    fi
   fi
 }
 
 "$SWITCH" on >/dev/null
 assert_state 1
-assert_notify_count 1
+assert_notify_count 1 1
 "$SWITCH" on >/dev/null
 assert_notify_count 1
 "$SWITCH" toggle >/dev/null
 assert_state 0
-assert_notify_count 2
+assert_notify_count 2 0
 "$SWITCH" off >/dev/null
 assert_notify_count 2
 "$bin_dir/ai-on" >/dev/null
@@ -226,17 +236,20 @@ assert_doctor() {
 assert_doctor "default" has "ONの間は画面を消さない: オフ"
 assert_doctor "default" has "消えない設定"
 assert_doctor "default" has "画面ロック: オフ"
-assert_doctor "default" lacks "[WARN] OFFにしても画面がロックされません"
+assert_doctor "default" lacks "[WARN] 画面ロックがオフ"
+assert_doctor "default" lacks "[WARN] 画面が消えない設定"
 export AI_SHELL_SWITCH_TEST_DISPLAY_KEEP=1
 assert_doctor "keep on, lock off" has "ONの間は画面を消さない: オン"
-assert_doctor "keep on, lock off" has "[WARN] OFFにしても画面がロックされません"
+assert_doctor "keep on, lock off" has "[WARN] 画面ロックがオフ"
 export AI_SHELL_SWITCH_TEST_SCREENLOCK=on
-assert_doctor "keep on, display never sleeps" has "[WARN] OFFにしても画面がロックされません"
+assert_doctor "keep on, display never sleeps" has "[WARN] 画面が消えない設定"
+assert_doctor "keep on, display never sleeps" lacks "[WARN] 画面ロックがオフ"
 export AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_AC=10
 export AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_BATTERY=2
 assert_doctor "ready" has "画面を消すまでの時間（AC Power）: 10分"
 assert_doctor "ready" has "画面ロック: オン"
-assert_doctor "ready" lacks "[WARN] OFFにしても画面がロックされません"
+assert_doctor "ready" lacks "[WARN] 画面ロックがオフ"
+assert_doctor "ready" lacks "[WARN] 画面が消えない設定"
 assert_doctor "ready" lacks "常駐アプリが動いていません"
 export AI_SHELL_SWITCH_TEST_APP_RUNNING=0
 assert_doctor "app stopped" has "[WARN] 常駐アプリが動いていません"
@@ -248,12 +261,20 @@ case "$on_output" in
     exit 1
     ;;
 esac
+already_on_output=$("$SWITCH" on)
+case "$already_on_output" in
+  *"すでにONです"*"常駐アプリが動いていないため、画面は保たれません"*) ;;
+  *)
+    printf 'ON while already ON without the resident app must also say the display is not kept\n' >&2
+    exit 1
+    ;;
+esac
 "$SWITCH" off >/dev/null
 assert_state 0
 export AI_SHELL_SWITCH_TEST_APP_RUNNING=1
 export AI_SHELL_SWITCH_TEST_SCREENLOCK=garbage
 assert_doctor "unreadable lock state" has "画面ロック: 確認できません"
-assert_doctor "unreadable lock state" lacks "[WARN] OFFにしても画面がロックされません"
+assert_doctor "unreadable lock state" lacks "[WARN] 画面ロックがオフ"
 unset AI_SHELL_SWITCH_TEST_DISPLAY_KEEP AI_SHELL_SWITCH_TEST_SCREENLOCK
 unset AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_AC AI_SHELL_SWITCH_TEST_DISPLAYSLEEP_BATTERY
 
@@ -389,8 +410,9 @@ if /usr/bin/grep -Eq 'NOPASSWD:[[:space:]]*(ALL|/bin/|/usr/bin/[^p])' "${SOURCE_
   exit 1
 fi
 
-# 画面の連動は、このプロセスの電源アサーションだけで行う。pmsetの値・
-# sudoersの許可・定期確認・子プロセスを増やしていないことを確かめる。
+# 画面の連動は、このプロセスの電源アサーションだけで行う。pmsetの
+# displaysleepを書かない・画面ロックの設定を変えない・caffeinateを使わない・
+# 繰り返しのタイマーを増やさない、の4点を確かめる(sudoersは上の検査)。
 for display_keep_contract in \
   "kIOPMAssertionTypePreventUserIdleDisplaySleep" \
   "IOPMAssertionRelease" \
@@ -404,10 +426,40 @@ for display_keep_contract in \
   fi
 done
 
-if /usr/bin/grep -Eq 'displaysleep[" ,]+[0-9]|"-[abc]", *"displaysleep"|caffeinate' "${SOURCE_FILES[@]}" "$SWITCH"; then
+if /usr/bin/grep -Eq -- '-[abc]"?[ ,]+"?displaysleep|caffeinate' "${SOURCE_FILES[@]}" "$SWITCH"; then
   printf 'display keep must not write pmset displaysleep or spawn caffeinate\n' >&2
   exit 1
 fi
+
+# sysadminctl -screenLock は状態の読み取り(status)にしか使わない。
+if /usr/bin/grep -h -- '-screenLock' "${SOURCE_FILES[@]}" "$SWITCH" | /usr/bin/grep -qv 'status'; then
+  printf 'the screen-lock setting must only be read, never changed\n' >&2
+  exit 1
+fi
+
+# 連動の本体: 実際の状態を読んだ直後に、その状態へ合わせていること。
+state_refresh=$(/usr/bin/sed -n '/private func readAndApplyState()/,/^    }/p' "$ROOT/Sources/AppDelegate.swift")
+case "$state_refresh" in
+  *"currentState = PowerController.read()"*"displayKeeper.apply(enabled: DisplayKeepSetting.isEnabled, mode: currentState.mode)"*) ;;
+  *)
+    printf 'the state refresh must apply display keep right after reading the real state\n' >&2
+    exit 1
+    ;;
+esac
+if ! /usr/bin/grep -q 'refreshRequestedWhileRefreshing = true' "$ROOT/Sources/AppDelegate.swift"; then
+  printf 'nested state refreshes must be deferred, not run inside each other\n' >&2
+  exit 1
+fi
+
+# アプリとCLIは、同じ知らせの名前と同じ設定キーを使う。
+for shared_name in \
+  "dev.arisa.ai-shell-switch.state-changed" \
+  "KeepDisplayAwakeWhileOn"; do
+  if ! /usr/bin/grep -q "\"$shared_name\"" "${SOURCE_FILES[@]}" || ! /usr/bin/grep -q "\"$shared_name\"" "$SWITCH"; then
+    printf 'app and CLI must share the name: %s\n' "$shared_name" >&2
+    exit 1
+  fi
+done
 
 timer_count=$(/usr/bin/grep -Eho 'repeats: true|DispatchSource\.makeTimerSource' "${SOURCE_FILES[@]}" | /usr/bin/wc -l | /usr/bin/tr -d ' ')
 if [ "$timer_count" -ne 1 ]; then
