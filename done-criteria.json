@@ -81,6 +81,7 @@
     "macOS clamshell behavior can still depend on model, OS policy, power, display, and thermal conditions.",
     "This does not start or supervise the AI task itself.",
     "This does not guarantee safe thermals with blocked ventilation.",
-    "Whether closing the lid locks the screen while ON depends on macOS settings and the model; background jobs continue while locked, but work that drives the screen does not."
+    "Whether closing the lid locks the screen while ON depends on macOS settings and the model; background jobs continue while locked, but work that drives the screen does not.",
+    "Whether the screen saver also stays off while display keep is active has not been verified; only display idle sleep prevention was observed (pmset reports it as prevented by the app)."
   ]
 }
