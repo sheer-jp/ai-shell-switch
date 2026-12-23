@@ -16,7 +16,9 @@
     "AG-014": "Manual launch of a stopped app opens one control window without changing the current power mode.",
     "AG-015": "Reopening a running app brings the same control window forward while login launch stays background-only.",
     "AG-016": "A public Japanese landing page links directly to the GitHub source archive and repository.",
-    "AG-017": "The landing page states Apple Silicon and macOS 13+ compatibility without promising a notarized binary or universal clamshell behavior."
+    "AG-017": "The landing page states Apple Silicon and macOS 13+ compatibility without promising a notarized binary or universal clamshell behavior.",
+    "AG-018": "The display-keep option is off until the user enables it; while enabled, the resident app keeps the display awake only while the mode is ON and releases it when the mode turns OFF, the option is disabled, or the app exits.",
+    "AG-019": "The display-keep option never writes pmset values, never changes the screen-lock setting, and never widens the sudoers rule; it uses only a power assertion owned by the app process."
   },
   "success_criteria": [
     "The app builds and launches as a menu-bar-only macOS app.",
@@ -28,7 +30,8 @@
     "A public GitHub visitor can clone, install, diagnose, and understand the safety boundary.",
     "Finder, Applications, and Spotlight can identify the app from its bundled icon.",
     "A manual app-icon launch or reopen always exposes the current status and controls.",
-    "The public landing page can be server-rendered, downloaded from GitHub, and understood without a terminal-first explanation."
+    "The public landing page can be server-rendered, downloaded from GitHub, and understood without a terminal-first explanation.",
+    "With display-keep enabled, pmset -g assertions lists one PreventUserIdleDisplaySleep assertion owned by the app while ON and none while OFF, for both app and CLI toggles."
   ],
   "failure_conditions": [
     "The menu display disagrees with pmset.",
@@ -43,7 +46,10 @@
     "The app icon launches a process but leaves the user with no visible control window.",
     "Opening or reopening the control window changes SleepDisabled without an explicit toggle action.",
     "The global shortcut can enable AI mode on battery without a visible warning.",
-    "The landing page offers an unsigned prebuilt app as if it were Developer ID signed and notarized."
+    "The landing page offers an unsigned prebuilt app as if it were Developer ID signed and notarized.",
+    "An app-owned display assertion remains more than 75 seconds after the mode turns OFF.",
+    "The display-keep option widens the sudoers rule or writes a pmset value.",
+    "The display-keep option is enabled without an explicit user action."
   ],
   "acceptance_checks": [
     "test.sh passes ShellCheck, shfmt, Swift typecheck, mocked transition, plist, and contract checks.",
@@ -56,7 +62,9 @@
     "Assets/AppIcon.png is a 1024x1024 alpha PNG and the signed app contains every standard macOS icon representation.",
     "After terminating the resident process, opening the app creates one process and one visible control window.",
     "Opening the already-running app raises the existing window and preserves the observed SleepDisabled value.",
-    "The landing page production build, rendered HTML contract, lint, and production dependency audit pass."
+    "The landing page production build, rendered HTML contract, lint, and production dependency audit pass.",
+    "The DisplayKeeper unit test passes with an injected backend and never touches host power settings.",
+    "ai-doctor reports the display-keep option, display sleep time, and screen-lock state, and stays OK when the screen-lock state cannot be read."
   ],
   "evidence_required": [
     "App-bundle discovery before and after cleanup.",
@@ -72,6 +80,7 @@
   "not_proven_boundaries": [
     "macOS clamshell behavior can still depend on model, OS policy, power, display, and thermal conditions.",
     "This does not start or supervise the AI task itself.",
-    "This does not guarantee safe thermals with blocked ventilation."
+    "This does not guarantee safe thermals with blocked ventilation.",
+    "Whether closing the lid locks the screen while ON depends on macOS settings and the model; background jobs continue while locked, but work that drives the screen does not."
   ]
 }

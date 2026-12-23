@@ -86,7 +86,18 @@ ai-shell-switch doctor
 
 初回起動時にユーザー用のログイン起動へ登録します。メニューの `ログイン時にも起動` からいつでも解除できます。
 
-設定はメニューバーの「設定…」（⌘,）か、操作画面右上の歯車から。ショートカットの変更・ログイン時の起動・パスワード省略をまとめてあります。
+設定はメニューバーの「設定…」（⌘,）か、操作画面右上の歯車から。ショートカットの変更・ログイン時の起動・パスワード省略・画面の連動をまとめてあります。
+
+## ONの間は画面を消さない（任意）
+
+設定の「ONの間は画面を消さない」をオンにすると、AI稼働モードがONの間だけ、画面が消えずスクリーンセーバーも始まりません。OFFに戻すと、macOSの設定どおりに画面が消えます。最初はオフです。
+
+AIを動かす間だけ画面を保ち、ふだんはmacOSの画面ロックをそのまま使うための機能です。macOS側の「システム設定 > ロック画面」で、画面を消すまでの時間とパスワード要求を設定しておくと、OFFの間は自動でロックがかかります。
+
+- 画面を保つのは常駐アプリです。アプリを終了した時や落ちた時は、画面は通常どおり消えます。
+- `ai-on` などCLIで切り替えた時も、常駐アプリが動いていれば連動します。アプリが動いていない時は、CLIでONにしても画面は保たれません。
+- この機能はmacOSの電源設定（`pmset`の値）と画面ロックの設定を書き換えません。パスワード省略で許可するコマンドも増えません。
+- 蓋を閉じた時に画面がロックされるかどうかは、macOSの設定と機種によります。ロック中も処理は続きますが、画面を操作する作業は進みません。
 
 ## アプリアイコンから開く
 
@@ -110,6 +121,9 @@ ai-doctor
 - AC／バッテリー電源
 - インストール済みアプリとバージョン
 - パスワード省略設定
+- 「ONの間は画面を消さない」のオン／オフ
+- 画面を消すまでの時間（`pmset -g custom` の `displaysleep`）
+- 画面ロックのオン／オフ（`sysadminctl -screenLock status`）
 - CLIのPATH
 
 ## 開発とテスト
@@ -119,7 +133,7 @@ ai-doctor
 ./build.sh
 ```
 
-`build.sh` は `Assets/AppIcon.png` からmacOS標準の `sips` と `iconutil` で `AppIcon.icns` を生成し、`.build/AI Shell Switch.app` を構築します。アプリ内の `Contents/Resources/ai-shell-switch` にはCLIも同梱します。`test.sh` はShellCheck、shfmt、Swift typecheck、モック化したON/OFF・ACガード・権限設定、アイコンの全サイズ、plist、署名、sudoers契約を検証します。テストは実機の電源設定を変更しません。
+`build.sh` は `Assets/AppIcon.png` からmacOS標準の `sips` と `iconutil` で `AppIcon.icns` を生成し、`.build/AI Shell Switch.app` を構築します。アプリ内の `Contents/Resources/ai-shell-switch` にはCLIも同梱します。`test.sh` はShellCheck、shfmt、Swift typecheck、モック化したON/OFF・ACガード・権限設定・画面の連動、アイコンの全サイズ、plist、署名、sudoers契約を検証します。テストは実機の電源設定を変更しません。
 
 テストを実行する開発環境では `shellcheck`、`shfmt`、`jq` も必要です。
 
