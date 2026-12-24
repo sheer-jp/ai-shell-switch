@@ -1,6 +1,11 @@
 import AppKit
 import Carbon.HIToolbox
 import IOKit.ps
+import notify
+
+// CLIがON/OFFを切り替えた直後に1回だけ送る知らせ。中身は持たせず、
+// 受けた側は今までどおり実際のSleepDisabledを読み直す。
+let externalToggleNotificationName = "dev.arisa.ai-shell-switch.state-changed"
 
 private enum ShortcutDefaultsKey {
     static let keyCode = "GlobalShortcutKeyCode"
@@ -29,7 +34,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isLoginItemEnabled: { LaunchAgentManager.isEnabled },
         toggleLoginItemAction: { [weak self] in self?.toggleLoginItem() },
         isPrivilegeInstalled: { PrivilegedToggleManager.isInstalled },
-        togglePrivilegeAction: { [weak self] in self?.togglePrivilegeMode() }
+        togglePrivilegeAction: { [weak self] in self?.togglePrivilegeMode() },
+        isDisplayKeepEnabled: { DisplayKeepSetting.isEnabled },
+        toggleDisplayKeepAction: { [weak self] in self?.toggleDisplayKeep() },
+        displayKeepNotice: { [weak self] in self?.displayKeepNotice() }
     )
     private var timer: Timer?
     private var globalHotKey: GlobalHotKey?
@@ -40,6 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var dockFallbackActive = false
     private var statusItemVisibilityWorkItem: DispatchWorkItem?
     private var currentState = PowerState(mode: .off, onACPower: false)
+    private let displayKeeper = DisplayKeeper()
+    private var externalToggleToken: Int32 = NOTIFY_TOKEN_INVALID
+    private var isRefreshingState = false
+    private var refreshRequestedWhileRefreshing = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -54,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         observePowerSourceChanges()
         observeSystemWake()
+        observeExternalToggle()
 
         // 常駐の負荷を抑えるため、定期確認は60秒の安全網だけにする。
         // 電源の変化はIOKit通知、スリープ設定の変化は操作時・メニューを
@@ -94,6 +107,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshState()
     }
 
+    // CLIでの切り替えは、定期確認を増やさずDarwin通知で受け取る。
+    private func observeExternalToggle() {
+        notify_register_dispatch(
+            externalToggleNotificationName,
+            &externalToggleToken,
+            DispatchQueue.main
+        ) { [weak self] _ in
+            self?.refreshState()
+        }
+    }
+
     // メニューを開いた瞬間に最新化する(定期ポーリングを減らした分の補い)。
     func menuWillOpen(_ menu: NSMenu) {
         refreshState()
@@ -115,6 +139,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
+        if externalToggleToken != NOTIFY_TOKEN_INVALID {
+            notify_cancel(externalToggleToken)
+            externalToggleToken = NOTIFY_TOKEN_INVALID
+        }
+        displayKeeper.releaseIfHolding()
         globalHotKey = nil
     }
 
@@ -475,11 +504,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // ショートカットは押すたびに即切り替える。確認ダイアログは使わず、
     // 結果は毎回、埋もれないHUDパネルで知らせる(ON/OFFどちらも)。
     private func handleGlobalHotKey() {
+        // 切り替えの向きと結果は、その場で読み直した実際の状態で決める。
+        // 進行中の更新に重なった時、refreshState()は後回しになるため。
         refreshState()
-        let enabling = currentState.mode == .off
+        let enabling = PowerController.read().mode == .off
         performToggle(enabling: enabling, viaHotKey: true)
 
-        guard currentState.mode == (enabling ? ShellMode.on : ShellMode.off) else { return }
+        guard PowerController.read().mode == (enabling ? ShellMode.on : ShellMode.off) else { return }
         if enabling {
             hud.show(
                 currentState.onACPower
@@ -505,9 +536,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshState()
     }
 
+    // pmsetの読み取りは終了待ちの間にメインのrun loopを回すため、タイマーや
+    // CLIからの知らせが割り込める。入れ子で走らせると、外側が古い状態で
+    // 上書きしてしまう。割り込みは「終わったらもう1回」に回す。
     private func refreshState() {
+        if isRefreshingState {
+            refreshRequestedWhileRefreshing = true
+            return
+        }
+        isRefreshingState = true
+        defer { isRefreshingState = false }
+        repeat {
+            refreshRequestedWhileRefreshing = false
+            readAndApplyState()
+        } while refreshRequestedWhileRefreshing
+    }
+
+    private func readAndApplyState() {
         restoreStatusItemVisibility()
         currentState = PowerController.read()
+        displayKeeper.apply(enabled: DisplayKeepSetting.isEnabled, mode: currentState.mode)
 
         switch currentState.mode {
         case .on:
@@ -523,7 +571,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStatusIcon()
         refreshLoginItem()
         refreshPrivilegeItem()
-        controlWindowController.update(currentState)
+        controlWindowController.update(currentState, keepingDisplay: displayKeeper.isHolding)
+        settingsWindowController.updateDisplayKeepFailure(displayKeeper.lastAcquireFailed)
+    }
+
+    private func toggleDisplayKeep() {
+        DisplayKeepSetting.isEnabled.toggle()
+        refreshState()
+    }
+
+    // 設定画面の切り替えの下に出す注意。連動がオフの利用者には何も出さない。
+    private func displayKeepNotice() -> String? {
+        guard DisplayKeepSetting.isEnabled else { return nil }
+        if displayKeeper.lastAcquireFailed {
+            return ScreenLockReadiness.acquireFailedNotice
+        }
+        return ScreenLockReadiness.warning()
     }
 
     private func refreshStatusIcon() {
@@ -567,8 +630,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func toggleMode() {
-        let enabling = currentState.mode == .off
-        if enabling && !currentState.onACPower {
+        let observed = PowerController.read()
+        let enabling = observed.mode == .off
+        if enabling && !observed.onACPower {
             guard confirm(
                 title: "バッテリー駆動中にONにしますか？",
                 message: "スリープを止めたまま忘れると、電池の消耗と発熱が進みます。できれば電源アダプタの接続をおすすめします。",
@@ -585,7 +649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             refreshState()
 
             let expectedMode: ShellMode = enabling ? .on : .off
-            guard currentState.mode == expectedMode else {
+            guard PowerController.read().mode == expectedMode else {
                 if viaHotKey {
                     hud.show("切り替えを確認できませんでした。メニューバーから状態を確認してください", for: 4)
                 } else {

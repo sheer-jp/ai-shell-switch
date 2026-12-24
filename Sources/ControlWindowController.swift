@@ -55,7 +55,7 @@ final class ControlWindowController: NSObject {
         footerLabel.stringValue = "上のアイコンが見えない時はDockのアプリアイコンから開けます · \(label): ON/OFF切り替え"
     }
 
-    func update(_ state: PowerState) {
+    func update(_ state: PowerState, keepingDisplay: Bool = false) {
         powerLabel.stringValue = state.onACPower ? "電源: AC Power" : "電源: Battery Power"
 
         switch state.mode {
@@ -65,6 +65,9 @@ final class ControlWindowController: NSObject {
             detailLabel.stringValue = state.onACPower
                 ? "蓋を閉じてもMacのスリープを禁止しています。終了後はOFFへ戻してください。"
                 : "スリープ禁止のままバッテリー駆動中です。電源をつなぐか、OFFへ戻してください。"
+            if keepingDisplay {
+                detailLabel.stringValue += " ONの間は画面も消しません。"
+            }
             toggleButton.title = "通常スリープに戻す（OFF）"
             toggleButton.isEnabled = true
         case .off:

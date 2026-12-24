@@ -3,13 +3,20 @@
 set -euo pipefail
 
 readonly APP_NAME="AI Shell Switch"
-readonly CLI_VERSION="1.7.0"
+readonly CLI_VERSION="1.8.0"
 readonly PMSET="${AI_SHELL_SWITCH_PMSET:-/usr/bin/pmset}"
 readonly SUDO="${AI_SHELL_SWITCH_SUDO:-/usr/bin/sudo}"
 readonly OSASCRIPT="${AI_SHELL_SWITCH_OSASCRIPT:-/usr/bin/osascript}"
 readonly INSTALLED_APP="${AI_SHELL_SWITCH_INSTALLED_APP:-$HOME/Applications/$APP_NAME.app}"
 readonly APP_EXECUTABLE_OVERRIDE="${AI_SHELL_SWITCH_APP_EXECUTABLE:-}"
 readonly NOTIFICATIONS_ENABLED="${AI_SHELL_SWITCH_NOTIFICATIONS:-1}"
+readonly NOTIFYUTIL="${AI_SHELL_SWITCH_NOTIFYUTIL:-/usr/bin/notifyutil}"
+readonly DEFAULTS="${AI_SHELL_SWITCH_DEFAULTS:-/usr/bin/defaults}"
+readonly SYSADMINCTL="${AI_SHELL_SWITCH_SYSADMINCTL:-/usr/sbin/sysadminctl}"
+readonly PGREP="${AI_SHELL_SWITCH_PGREP:-/usr/bin/pgrep}"
+readonly BUNDLE_ID="dev.arisa.ai-shell-switch"
+readonly DISPLAY_KEEP_KEY="KeepDisplayAwakeWhileOn"
+readonly STATE_CHANGED_NOTIFICATION="dev.arisa.ai-shell-switch.state-changed"
 
 resolve_script_path() {
   local path=$1
@@ -152,6 +159,7 @@ turn_on() {
   }
   if [ "$value" = "1" ]; then
     printf 'すでにONです。\n'
+    warn_display_not_kept
     status
     return 0
   fi
@@ -162,6 +170,7 @@ turn_on() {
   fi
 
   set_sleep_disabled 1
+  notify_app
   value=$(sleep_disabled_value) || value="unknown"
   if [ "$value" != "1" ]; then
     error "ONへの切り替えを確認できませんでした。"
@@ -170,6 +179,7 @@ turn_on() {
 
   notify "ON：蓋を閉じてもAI処理を継続します"
   printf 'ONにしました。作業後は ai-off で必ず解除してください。\n'
+  warn_display_not_kept
   status
 }
 
@@ -179,6 +189,7 @@ turn_off() {
   value=$(sleep_disabled_value) || value="unknown"
   if [ "$value" != "0" ]; then
     set_sleep_disabled 0
+    notify_app
   fi
 
   value=$(sleep_disabled_value) || value="unknown"
@@ -274,6 +285,98 @@ remove_passwordless() {
   printf '解除完了: 次回から切り替え時にmacOSの管理者確認が表示されます。\n'
 }
 
+display_keep_enabled() {
+  local value
+  value=$("$DEFAULTS" read "$BUNDLE_ID" "$DISPLAY_KEEP_KEY" 2>/dev/null) || return 1
+  [ "$value" = "1" ]
+}
+
+app_is_running() {
+  "$PGREP" -x "$APP_NAME" >/dev/null 2>&1
+}
+
+warn_display_not_kept() {
+  if display_keep_enabled && ! app_is_running; then
+    printf '注意: 常駐アプリが動いていないため、画面は保たれません。\n'
+  fi
+}
+
+# 切り替えの直後に、常駐アプリへ1回だけ知らせる。中身は持たせず、
+# アプリ側は実際のSleepDisabledを読み直す。届かなくても切り替え自体は成立する。
+notify_app() {
+  "$NOTIFYUTIL" -p "$STATE_CHANGED_NOTIFICATION" >/dev/null 2>&1 || true
+}
+
+# `pmset -g custom` から「電源名=分」を1行ずつ出す。読むだけ。
+display_sleep_values() {
+  local output
+  output=$("$PMSET" -g custom 2>/dev/null) || return 1
+  printf '%s\n' "$output" | /usr/bin/awk '
+    /^[A-Za-z].*:$/ { section = $0; sub(/:$/, "", section); next }
+    $1 == "displaysleep" && $2 ~ /^[0-9]+$/ { printf "%s=%s\n", section, $2 }
+  '
+}
+
+# sysadminctlは結果を標準エラーへ出す。off / on / unknown のいずれかを返す。
+screen_lock_state() {
+  local output
+  output=$("$SYSADMINCTL" -screenLock status 2>&1 >/dev/null) || true
+  case "$output" in
+    *"screenLock is off"*) printf 'off\n' ;;
+    *"screenLock delay is"*) printf 'on\n' ;;
+    *) printf 'unknown\n' ;;
+  esac
+}
+
+doctor_display_keep() {
+  local keep_enabled=0
+  local values=""
+  local line
+  local never_sleeps=0
+  local lock_state
+
+  if display_keep_enabled; then
+    keep_enabled=1
+    printf '[INFO] ONの間は画面を消さない: オン\n'
+  else
+    printf '[INFO] ONの間は画面を消さない: オフ\n'
+  fi
+
+  values=$(display_sleep_values) || values=""
+  if [ -z "$values" ]; then
+    printf '[INFO] 画面を消すまでの時間: 確認できません\n'
+  else
+    while IFS= read -r line; do
+      if [ "${line##*=}" = "0" ]; then
+        never_sleeps=1
+        printf '[INFO] 画面を消すまでの時間（%s）: 消えない設定\n' "${line%%=*}"
+      else
+        printf '[INFO] 画面を消すまでの時間（%s）: %s分\n' "${line%%=*}" "${line##*=}"
+      fi
+    done <<EOF_VALUES
+$values
+EOF_VALUES
+  fi
+
+  lock_state=$(screen_lock_state)
+  case "$lock_state" in
+    off) printf '[INFO] 画面ロック: オフ\n' ;;
+    on) printf '[INFO] 画面ロック: オン\n' ;;
+    *) printf '[INFO] 画面ロック: 確認できません\n' ;;
+  esac
+
+  [ "$keep_enabled" -eq 1 ] || return 0
+
+  if [ "$lock_state" = "off" ]; then
+    printf '[WARN] 画面ロックがオフのため、OFFにしても画面はロックされません。システム設定の「ロック画面」でパスワード要求を設定してください。\n'
+  elif [ "$never_sleeps" -eq 1 ]; then
+    printf '[WARN] 画面が消えない設定です。OFFにしても自動ではロックされない場合があります。システム設定の「ロック画面」で、画面を消すまでの時間を設定してください。\n'
+  fi
+  if ! app_is_running; then
+    printf '[WARN] 常駐アプリが動いていません。ONの間に画面を保つのは、アプリが動いている時だけです。\n'
+  fi
+}
+
 doctor() {
   local failures=0
   local source
@@ -315,6 +418,8 @@ doctor() {
     app_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INSTALLED_APP/Contents/Info.plist" 2>/dev/null || printf '不明')
     printf '[INFO] インストール済みアプリ: %s (%s)\n' "$INSTALLED_APP" "$app_version"
   fi
+
+  doctor_display_keep
 
   if passwordless_status; then
     printf '[OK] パスワード省略: 設定済み\n'
